@@ -1,0 +1,43 @@
+name: mindmap_app
+description: Mind Map App with notes and YouTube embedding
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  
+  # State management
+  provider: ^6.1.1
+  
+  # Local storage
+  shared_preferences: ^2.2.2
+  
+  # YouTube WebView
+  webview_flutter: ^4.10.0
+  
+  # UUID generation
+  uuid: ^4.3.3
+  
+  # JSON serialization
+  json_annotation: ^4.8.1
+  
+  # Icons
+  cupertino_icons: ^1.0.6
+  flutter_colorpicker: ^1.0.3
+  
+  # URL launcher
+  url_launcher: ^6.1.14
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+  build_runner: ^2.4.8
+  json_serializable: ^6.7.1
+
+flutter:
+  uses-material-design: true
