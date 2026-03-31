@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/mind_map_node.dart';
@@ -36,11 +37,18 @@ class NodeWidget extends StatefulWidget {
   /// YouTubeサムネイルがタップされたときのコールバック
   final VoidCallback? onThumbnailTap;
 
+  /// 添付ファイルがタップされたときのコールバック
+  final VoidCallback? onAttachmentTap;
+
   /// スナップ先として光っているアンカー方向 (null = 光らない)
   final AnchorDirection? highlightAnchor;
 
   /// ドラッグ中に表示するスナップラベル
   final SnapTarget? currentSnap;
+
+  /// デフォルト文字サイズ（サイドバーで設定）
+  final double defaultTitleFontSize;
+  final double defaultMemoFontSize;
 
   const NodeWidget({
     required super.key,
@@ -54,8 +62,11 @@ class NodeWidget extends StatefulWidget {
     this.onLongPressMoveUpdate,
     this.onLongPressEnd,
     this.onThumbnailTap,
+    this.onAttachmentTap,
     this.highlightAnchor,
     this.currentSnap,
+    this.defaultTitleFontSize = 12.0,
+    this.defaultMemoFontSize = 9.0,
   });
 
   static String? extractVideoId(String url) {
@@ -102,17 +113,41 @@ class _NodeWidgetState extends State<NodeWidget> {
   @override
   Widget build(BuildContext context) {
     final node = widget.node;
-    // URL存在で判定（contentTypeに依存しない）
     final videoId = (node.youtubeUrl ?? '').isNotEmpty
         ? NodeWidget.extractVideoId(node.youtubeUrl!)
         : null;
     final linkUrl = (node.linkUrl ?? '').isNotEmpty ? node.linkUrl! : null;
     final hasAnyLink = videoId != null || linkUrl != null;
+    final hasMemo = (node.memoText ?? '').isNotEmpty;
+    final hasAttachment = (node.attachmentPath ?? '').isNotEmpty;
+    final attachExt = hasAttachment
+        ? node.attachmentPath!.split('.').last.toLowerCase()
+        : '';
+    final isImageAttach = attachExt == 'jpg' || attachExt == 'jpeg' || attachExt == 'png';
 
     final double nw = node.width;
     final double thumbH = videoId != null ? nw * 9 / 16 : 0;
     final double linkBarH = (linkUrl != null && videoId == null) ? 28.0 : 0;
-    final double totalH = node.height + thumbH + linkBarH;
+    final double attachH = hasAttachment
+        ? (isImageAttach ? nw * 0.6 : 36.0)
+        : 0;
+
+    // フォントサイズ: デフォルト値をベースにノード幅でスケール
+    final double scaleFactor = (nw / 140.0).clamp(0.7, 2.0);
+    final double titleFontSize = (widget.defaultTitleFontSize * scaleFactor).clamp(8.0, 28.0);
+    final double memoFontSize = (widget.defaultMemoFontSize * scaleFactor).clamp(6.0, 22.0);
+
+    // メモ全文表示のための推定高さ
+    double memoExtraH = 0;
+    if (hasMemo) {
+      final memoLines = (node.memoText!.length / (nw / memoFontSize * 1.2))
+          .ceil()
+          .clamp(1, 20);
+      memoExtraH = memoLines * (memoFontSize + 3);
+    }
+
+    final double bodyH = node.height + memoExtraH;
+    final double totalH = bodyH + thumbH + linkBarH + attachH;
     final bool active = widget.isSelected || _dragging;
     final bool hasHighlight = widget.highlightAnchor != null;
 
@@ -122,11 +157,10 @@ class _NodeWidgetState extends State<NodeWidget> {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // ─── ノード本体 ──────────────────────────────────────────
           AnimatedContainer(
             duration: const Duration(milliseconds: 80),
             width: nw,
-            height: totalH,
+            constraints: BoxConstraints(minHeight: totalH),
             decoration: BoxDecoration(
               color: node.color,
               borderRadius: BorderRadius.circular(18),
@@ -159,7 +193,7 @@ class _NodeWidgetState extends State<NodeWidget> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // ─── テキスト部分（上に配置） ────────────────────────
+                  // ─── テキスト部分 ──────────────────────────────────
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: _handleTap,
@@ -168,7 +202,8 @@ class _NodeWidgetState extends State<NodeWidget> {
                       widget.onLongPressStart?.call(details.globalPosition);
                     },
                     onLongPressMoveUpdate: (details) {
-                      widget.onLongPressMoveUpdate?.call(details.globalPosition);
+                      widget.onLongPressMoveUpdate
+                          ?.call(details.globalPosition);
                     },
                     onLongPressEnd: (_) {
                       widget.onLongPressEnd?.call();
@@ -176,76 +211,79 @@ class _NodeWidgetState extends State<NodeWidget> {
                     onLongPressCancel: () {
                       widget.onLongPressEnd?.call();
                     },
-                    child: SizedBox(
+                    child: Container(
                       width: nw,
-                      height: node.height,
-                      child: Stack(children: [
-                        Center(
-                          child: Padding(
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 10),
+                      constraints: BoxConstraints(minHeight: node.height),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox(
+                            width: nw - 20,
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
                                 Text(
                                   node.title,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     color: Colors.white,
-                                    fontSize: 12,
+                                    fontSize: titleFontSize,
                                     fontWeight: FontWeight.w700,
                                   ),
                                   textAlign: TextAlign.center,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                                if ((node.memoText ?? '').isNotEmpty)
+                                if (hasMemo)
                                   Padding(
-                                    padding: const EdgeInsets.only(top: 2),
+                                    padding: const EdgeInsets.only(top: 4),
                                     child: Text(
                                       node.memoText!,
                                       style: TextStyle(
                                         color: Colors.white
-                                            .withValues(alpha: 0.72),
-                                        fontSize: 10,
+                                            .withValues(alpha: 0.75),
+                                        fontSize: memoFontSize,
+                                        height: 1.3,
                                       ),
                                       textAlign: TextAlign.center,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
                               ],
                             ),
                           ),
-                        ),
-                        if (hasAnyLink)
-                          Positioned(
-                            right: 6,
-                            top: 6,
-                            child: Container(
-                              width: 16,
-                              height: 16,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.25),
-                                shape: BoxShape.circle,
+                          if (hasAnyLink)
+                            Positioned(
+                              right: 0,
+                              top: 0,
+                              child: Container(
+                                width: 14,
+                                height: 14,
+                                decoration: BoxDecoration(
+                                  color:
+                                      Colors.white.withValues(alpha: 0.25),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                    videoId != null
+                                        ? Icons.play_circle_outline
+                                        : Icons.link_rounded,
+                                    size: 10,
+                                    color: Colors.white),
                               ),
-                              child: Icon(
-                                  videoId != null
-                                      ? Icons.play_circle_outline
-                                      : Icons.link_rounded,
-                                  size: 11, color: Colors.white),
                             ),
-                          ),
-                      ]),
+                        ],
+                      ),
                     ),
                   ),
 
-                  // ─── YouTubeサムネイル（下に配置・独立タップ領域） ──
+                  // ─── YouTubeサムネイル ──────────────────────────────
                   if (videoId != null)
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        widget.onThumbnailTap?.call();
-                      },
+                      onTap: () => widget.onThumbnailTap?.call(),
                       child: Stack(children: [
                         SizedBox(
                           width: nw,
@@ -255,7 +293,8 @@ class _NodeWidgetState extends State<NodeWidget> {
                             fit: BoxFit.cover,
                             errorBuilder: (_, __, ___) => Container(
                               color: Colors.black54,
-                              child: const Icon(Icons.broken_image_outlined,
+                              child: const Icon(
+                                  Icons.broken_image_outlined,
                                   color: Colors.white38),
                             ),
                           ),
@@ -269,7 +308,7 @@ class _NodeWidgetState extends State<NodeWidget> {
                       ]),
                     ),
 
-                  // ─── ハイパーリンクバー（YouTube以外のリンク） ──────
+                  // ─── ハイパーリンクバー ────────────────────────────
                   if (linkUrl != null && videoId == null)
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
@@ -282,40 +321,95 @@ class _NodeWidgetState extends State<NodeWidget> {
                           borderRadius: BorderRadius.vertical(
                               bottom: Radius.circular(18)),
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.open_in_new_rounded,
-                                size: 12, color: Color(0xFF1976D2)),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                Uri.tryParse(linkUrl)?.host ?? linkUrl,
-                                style: const TextStyle(
-                                  color: Color(0xFF1976D2),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  decoration: TextDecoration.underline,
-                                  decorationColor: Color(0xFF1976D2),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: 8),
+                        child: Row(children: [
+                          const Icon(Icons.open_in_new_rounded,
+                              size: 12, color: Color(0xFF1976D2)),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              Uri.tryParse(linkUrl)?.host ?? linkUrl,
+                              style: const TextStyle(
+                                color: Color(0xFF1976D2),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                decoration: TextDecoration.underline,
+                                decorationColor: Color(0xFF1976D2),
                               ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                          ],
-                        ),
+                          ),
+                        ]),
                       ),
+                    ),
+
+                  // ─── 添付ファイル表示 ──────────────────────────────
+                  if (hasAttachment)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onAttachmentTap?.call(),
+                      child: isImageAttach
+                          ? SizedBox(
+                              width: nw,
+                              height: attachH,
+                              child: ClipRRect(
+                                borderRadius: const BorderRadius.vertical(
+                                    bottom: Radius.circular(18)),
+                                child: Image.file(
+                                  File(node.attachmentPath!),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    color: Colors.black54,
+                                    child: const Icon(
+                                        Icons.broken_image_outlined,
+                                        color: Colors.white38),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Container(
+                              width: nw,
+                              height: attachH,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFE8EAF6),
+                                borderRadius: BorderRadius.vertical(
+                                    bottom: Radius.circular(18)),
+                              ),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              child: Row(children: [
+                                const Icon(Icons.picture_as_pdf_rounded,
+                                    size: 16, color: Color(0xFFE53935)),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    node.attachmentName ?? 'PDF',
+                                    style: const TextStyle(
+                                      color: Color(0xFF37474F),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const Icon(Icons.open_in_new_rounded,
+                                    size: 10, color: Color(0xFF78909C)),
+                              ]),
+                            ),
                     ),
                 ],
               ),
             ),
           ),
 
-          // ─── アンカードット表示（ハイライト時） ─────────────────────
+          // ─── アンカードット ─────────────────────────────────────
           if (hasHighlight)
             _buildAnchorDot(widget.highlightAnchor!, nw, totalH),
 
-          // ─── 折りたたみバッジ ──────────────────────────────────────
+          // ─── 折りたたみバッジ ──────────────────────────────────
           if (node.collapsed)
             Positioned(
               right: -6,
@@ -327,7 +421,8 @@ class _NodeWidgetState extends State<NodeWidget> {
                   decoration: BoxDecoration(
                     color: const Color(0xFF7E57C2),
                     shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 1.5),
+                    border:
+                        Border.all(color: Colors.white, width: 1.5),
                   ),
                   child: const Icon(Icons.more_horiz,
                       size: 12, color: Colors.white),
@@ -335,10 +430,10 @@ class _NodeWidgetState extends State<NodeWidget> {
               ),
             ),
 
-          // ─── ドラッグ中のスナップラベル ──────────────────────────────
+          // ─── スナップラベル ─────────────────────────────────────
           if (_dragging && widget.currentSnap != null)
             Positioned(
-              top: -(node.height * 0.7),
+              top: -30,
               left: 0,
               right: 0,
               child: IgnorePointer(
@@ -351,17 +446,16 @@ class _NodeWidgetState extends State<NodeWidget> {
                       borderRadius: BorderRadius.circular(10),
                       boxShadow: [
                         BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.4),
+                            color:
+                                Colors.black.withValues(alpha: 0.4),
                             blurRadius: 8)
                       ],
                     ),
-                    child: const Text(
-                      '接続',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700),
-                    ),
+                    child: const Text('接続',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700)),
                   ),
                 ),
               ),
@@ -390,6 +484,22 @@ class _NodeWidgetState extends State<NodeWidget> {
       case AnchorDirection.west:
         left = -dotSize / 2;
         top = totalH / 2 - dotSize / 2;
+        break;
+      case AnchorDirection.northEast:
+        left = nw - dotSize / 2;
+        top = -dotSize / 2;
+        break;
+      case AnchorDirection.northWest:
+        left = -dotSize / 2;
+        top = -dotSize / 2;
+        break;
+      case AnchorDirection.southEast:
+        left = nw - dotSize / 2;
+        top = totalH - dotSize / 2;
+        break;
+      case AnchorDirection.southWest:
+        left = -dotSize / 2;
+        top = totalH - dotSize / 2;
         break;
     }
     return Positioned(

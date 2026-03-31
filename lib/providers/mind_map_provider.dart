@@ -77,6 +77,14 @@ class MindMapProvider extends ChangeNotifier {
   static const _storageKey = 'mindmap_pages_v3';
   final _uuid = const Uuid();
 
+  double defaultTitleFontSize = 15.0;
+  double defaultMemoFontSize = 15.0;
+  final Set<String> _generatedVideoIds = {};
+
+  // YouTube再生位置記憶 (videoId → seconds)
+  final Map<String, double> _videoPositions = {};
+  String? _lastWatchedVideoId;
+
   List<MindMapPage> get pages => List.unmodifiable(_pages);
   int get currentPageIndex => _currentPageIndex;
   MindMapPage get currentPage => _pages[_currentPageIndex];
@@ -89,6 +97,9 @@ class MindMapProvider extends ChangeNotifier {
 
   MindMapProvider() {
     _loadFromStorage();
+    _loadFontSettings();
+    _loadGeneratedIds();
+    _loadVideoPositions();
   }
 
   Future<void> _loadFromStorage() async {
@@ -127,10 +138,18 @@ class MindMapProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _loadFontSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    defaultTitleFontSize = prefs.getDouble('defaultTitleFontSize') ?? 15.0;
+    defaultMemoFontSize = prefs.getDouble('defaultMemoFontSize') ?? 15.0;
+  }
+
   Future<void> _saveToStorage() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
         _storageKey, jsonEncode(_pages.map((p) => p.toJson()).toList()));
+    await prefs.setDouble('defaultTitleFontSize', defaultTitleFontSize);
+    await prefs.setDouble('defaultMemoFontSize', defaultMemoFontSize);
   }
 
   void _addDefaultPage({String? name}) {
@@ -185,10 +204,10 @@ class MindMapProvider extends ChangeNotifier {
   /// FABから呼ばれる：指定位置に単独ノードを追加
   void addNodeAtCenter(Offset position) {
     const nodeW = 140.0;
-    const nodeH = 56.0;
+    const nodeH = 42.0;
     const gap = 24.0;
-    const canvasW = 2000.0;
-    const canvasH = 2000.0;
+    const canvasW = 20000.0;
+    const canvasH = 20000.0;
     final nodeMap = currentPage.nodes;
 
     Offset candidate = Offset(
@@ -342,15 +361,355 @@ class MindMapProvider extends ChangeNotifier {
     if (node == null) return;
     currentPage.nodes[id] = node.copyWith(
       width: width.clamp(80.0, 300.0),
-      height: height.clamp(36.0, 120.0),
+      height: height.clamp(36.0, 200.0),
     );
     _saveToStorage();
     notifyListeners();
   }
 
+  void setDefaultTitleFontSize(double size) {
+    defaultTitleFontSize = size.clamp(8.0, 28.0);
+    _saveToStorage();
+    notifyListeners();
+  }
+
+  void setDefaultMemoFontSize(double size) {
+    defaultMemoFontSize = size.clamp(6.0, 22.0);
+    _saveToStorage();
+    notifyListeners();
+  }
+
+  /// ノードのアンカーモードを切替（2→4→8→2...）
+  void cycleAnchorMode(String id) {
+    final node = currentPage.nodes[id];
+    if (node == null) return;
+    final next = NodeAnchorMode.values[
+        (node.anchorMode.index + 1) % NodeAnchorMode.values.length];
+    currentPage.nodes[id] = node.copyWith(anchorMode: next);
+    _saveToStorage();
+    notifyListeners();
+  }
+
+  /// YouTube検索結果からノードを自動生成（生成済みは除外）
+  /// [startIndex] から最大 [batchSize] 件を生成。戻り値は (parentId, 残り件数)。
+  (String, int) addYoutubeNodes(String keyword, List<String> videoIds,
+      List<String> titles, Offset basePos,
+      {int startIndex = 0, int batchSize = 10, String? existingParentId}) {
+    const gap = 16.0;
+    final nodeMap = currentPage.nodes;
+
+    // 生成済み動画を除外
+    final newIds = <String>[];
+    final newTitles = <String>[];
+    for (int i = 0; i < videoIds.length; i++) {
+      if (!_generatedVideoIds.contains(videoIds[i])) {
+        newIds.add(videoIds[i]);
+        newTitles.add(titles[i]);
+      }
+    }
+    if (newIds.isEmpty) return ('', 0);
+
+    // 親ノード（キーワード）— 既存の親があればそれを使う
+    String parentId;
+    if (existingParentId != null && nodeMap.containsKey(existingParentId)) {
+      parentId = existingParentId;
+    } else {
+      parentId = _uuid.v4();
+      final parent = MindMapNode(
+        id: parentId,
+        title: keyword,
+        position: basePos,
+        color: const Color(0xFFE53935),
+      );
+      nodeMap[parentId] = parent;
+    }
+
+    // 既存の子ノードの最下部Y座標を求める
+    double? existingBottom;
+    for (final c in currentPage.connections) {
+      if (c.fromId == parentId) {
+        final child = nodeMap[c.toId];
+        if (child != null) {
+          final bottom = child.position.dy + child.visualHeight + gap;
+          if (existingBottom == null || bottom > existingBottom) {
+            existingBottom = bottom;
+          }
+        }
+      }
+    }
+
+    // startIndex から batchSize 件分を生成
+    final endIndex = (startIndex + batchSize).clamp(0, newIds.length);
+    final count = endIndex - startIndex;
+
+    double currentY;
+    if (existingBottom != null) {
+      // 追加生成: 既存の子の下に配置
+      currentY = existingBottom;
+    } else {
+      // 初回生成: 仮ノードで合計高さを計算し、親の中央に揃える
+      double totalH = 0;
+      for (int i = startIndex; i < endIndex; i++) {
+        final temp = MindMapNode(
+          id: _uuid.v4(),
+          title: newTitles[i],
+          position: Offset.zero,
+          youtubeUrl: 'https://www.youtube.com/watch?v=${newIds[i]}',
+          contentType: NodeContentType.youtube,
+          color: _childColor(),
+        );
+        totalH += temp.visualHeight;
+      }
+      totalH += gap * (count - 1);
+      final parentNode = nodeMap[parentId];
+      final parentCenterY = parentNode != null
+          ? parentNode.position.dy + parentNode.visualHeight / 2
+          : basePos.dy;
+      currentY = (parentCenterY - totalH / 2).clamp(0.0, 20000.0);
+    }
+
+    for (int i = startIndex; i < endIndex; i++) {
+      final childId = _uuid.v4();
+      final childPos = Offset(basePos.dx + 200, currentY);
+      final child = MindMapNode(
+        id: childId,
+        title: newTitles[i],
+        position: childPos,
+        youtubeUrl: 'https://www.youtube.com/watch?v=${newIds[i]}',
+        contentType: NodeContentType.youtube,
+        color: _childColor(),
+      );
+      nodeMap[childId] = child;
+
+      currentPage.connections.add(NodeConnection(
+        fromId: parentId,
+        fromAnchor: AnchorDirection.east,
+        toId: childId,
+        toAnchor: AnchorDirection.west,
+      ));
+
+      _generatedVideoIds.add(newIds[i]);
+      currentY += child.visualHeight + gap;
+    }
+
+    _saveToStorage();
+    _saveGeneratedIds();
+    notifyListeners();
+
+    final remaining = newIds.length - endIndex;
+    return (parentId, remaining);
+  }
+
+  /// プレイリストからノードを生成（動画タイトルをそのまま使用、5件ずつ）
+  /// プレイリストからノードを生成（5件ずつ、親ノード中央展開）
+  /// 戻り値: (parentId, remaining, loadMoreNodeId?)
+  (String, int, String?) addPlaylistNodes(String playlistId, List<String> videoIds,
+      List<String> titles, Offset basePos,
+      {required String parentNodeId, int startIndex = 0, int batchSize = 5}) {
+    const gap = 16.0;
+    final nodeMap = currentPage.nodes;
+
+    if (videoIds.isEmpty) return ('', 0, null);
+
+    final parentId = parentNodeId;
+    final parentNode = nodeMap[parentId];
+
+    final endIndex = (startIndex + batchSize).clamp(0, videoIds.length);
+    final count = endIndex - startIndex;
+    if (count <= 0) return (parentId, 0, null);
+
+    // 仮ノードで合計高さを計算
+    final tempNodes = <MindMapNode>[];
+    for (int i = startIndex; i < endIndex; i++) {
+      tempNodes.add(MindMapNode(
+        id: _uuid.v4(),
+        title: titles[i].isNotEmpty ? titles[i] : 'Video ${i + 1}',
+        position: Offset.zero,
+        youtubeUrl: 'https://www.youtube.com/watch?v=${videoIds[i]}',
+        contentType: NodeContentType.youtube,
+        color: _childColor(),
+      ));
+    }
+    double totalH = 0;
+    for (final n in tempNodes) {
+      totalH += n.visualHeight;
+    }
+    totalH += gap * (count - 1);
+
+    // 既存の子ノードがあるか確認
+    double? existingBottom;
+    for (final c in currentPage.connections) {
+      if (c.fromId == parentId) {
+        final child = nodeMap[c.toId];
+        if (child != null) {
+          final bottom = child.position.dy + child.visualHeight + gap;
+          if (existingBottom == null || bottom > existingBottom) {
+            existingBottom = bottom;
+          }
+        }
+      }
+    }
+
+    double startY;
+    if (existingBottom != null) {
+      // 既存の子がある → その下に配置
+      startY = existingBottom;
+    } else if (parentNode != null) {
+      // 初回 → 親ノード中央に揃える
+      final parentCenterY = parentNode.position.dy + parentNode.visualHeight / 2;
+      startY = (parentCenterY - totalH / 2).clamp(0.0, 20000.0);
+    } else {
+      startY = basePos.dy;
+    }
+
+    // ノードを配置
+    double currentY = startY;
+    for (final temp in tempNodes) {
+      final childPos = Offset(basePos.dx, currentY);
+      final child = temp.copyWith(position: childPos);
+      nodeMap[child.id] = child;
+
+      currentPage.connections.add(NodeConnection(
+        fromId: parentId,
+        fromAnchor: AnchorDirection.east,
+        toId: child.id,
+        toAnchor: AnchorDirection.west,
+      ));
+
+      _generatedVideoIds.add(
+          RegExp(r'v=([a-zA-Z0-9_-]{11})').firstMatch(child.youtubeUrl!)?.group(1) ?? '');
+      currentY += child.visualHeight + gap;
+    }
+
+    final remaining = videoIds.length - endIndex;
+    final displayed = endIndex;
+    final total = videoIds.length;
+    String? loadMoreNodeId;
+
+    // 残りがある場合「次の5件を表示」ノードを配置
+    if (remaining > 0) {
+      final nextBatch = remaining.clamp(1, batchSize);
+      final loadMoreId = _uuid.v4();
+      final loadMoreNode = MindMapNode(
+        id: loadMoreId,
+        title: '▶ 次の${nextBatch}件を表示 ($displayed/$total)',
+        position: Offset(basePos.dx, currentY),
+        color: const Color(0xFFE53935),
+        width: 180,
+        height: 36,
+      );
+      nodeMap[loadMoreId] = loadMoreNode;
+      currentPage.connections.add(NodeConnection(
+        fromId: parentId,
+        fromAnchor: AnchorDirection.east,
+        toId: loadMoreId,
+        toAnchor: AnchorDirection.west,
+      ));
+      loadMoreNodeId = loadMoreId;
+    }
+
+    _saveToStorage();
+    _saveGeneratedIds();
+    notifyListeners();
+
+    return (parentId, remaining, loadMoreNodeId);
+  }
+
+  Future<void> _saveGeneratedIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+        'generatedVideoIds', _generatedVideoIds.toList());
+  }
+
+  Future<void> _loadGeneratedIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final ids = prefs.getStringList('generatedVideoIds');
+    if (ids != null) _generatedVideoIds.addAll(ids);
+  }
+
+  bool isVideoGenerated(String videoId) =>
+      _generatedVideoIds.contains(videoId);
+
+  int get generatedVideoCount => _generatedVideoIds.length;
+
+  void clearGeneratedVideoIds() {
+    _generatedVideoIds.clear();
+    _saveGeneratedIds();
+    notifyListeners();
+  }
+
+  // ─── 動画再生位置 ──────────────────────────────────────────────────────────
+
+  void saveVideoPosition(String videoId, double seconds) {
+    _videoPositions[videoId] = seconds;
+    _lastWatchedVideoId = videoId;
+    _saveVideoPositions();
+  }
+
+  double getVideoPosition(String videoId) =>
+      _videoPositions[videoId] ?? 0;
+
+  String? get lastWatchedVideoId => _lastWatchedVideoId;
+
+  Future<void> _saveVideoPositions() async {
+    final prefs = await SharedPreferences.getInstance();
+    final map = _videoPositions.map((k, v) => MapEntry(k, v.toString()));
+    await prefs.setString('videoPositions', jsonEncode(map));
+    if (_lastWatchedVideoId != null) {
+      await prefs.setString('lastWatchedVideoId', _lastWatchedVideoId!);
+    }
+  }
+
+  Future<void> _loadVideoPositions() async {
+    final prefs = await SharedPreferences.getInstance();
+    final str = prefs.getString('videoPositions');
+    if (str != null) {
+      try {
+        final map = jsonDecode(str) as Map<String, dynamic>;
+        for (final e in map.entries) {
+          _videoPositions[e.key] = double.tryParse(e.value.toString()) ?? 0;
+        }
+      } catch (_) {}
+    }
+    _lastWatchedVideoId = prefs.getString('lastWatchedVideoId');
+  }
+
+  // 折りたたみ時の親ノード位置を記録
+  final Map<String, Offset> _collapsedPositions = {};
+
   void toggleNodeCollapsed(String id) {
     final node = currentPage.nodes[id];
     if (node == null) return;
+
+    if (node.collapsed) {
+      // 展開: 親が移動していたら子孫も同じだけ移動
+      final savedPos = _collapsedPositions[id];
+      if (savedPos != null) {
+        final delta = Offset(
+          node.position.dx - savedPos.dx,
+          node.position.dy - savedPos.dy,
+        );
+        if (delta.dx.abs() > 0.1 || delta.dy.abs() > 0.1) {
+          final descendants = getDescendants(id);
+          for (final descId in descendants) {
+            final desc = currentPage.nodes[descId];
+            if (desc != null) {
+              currentPage.nodes[descId] = desc.copyWith(
+                position: Offset(
+                  (desc.position.dx + delta.dx).clamp(0.0, 20000.0 - desc.width),
+                  (desc.position.dy + delta.dy).clamp(0.0, 20000.0 - desc.height),
+                ),
+              );
+            }
+          }
+        }
+        _collapsedPositions.remove(id);
+      }
+    } else {
+      // 折りたたみ: 現在位置を記録
+      _collapsedPositions[id] = node.position;
+    }
+
     currentPage.nodes[id] = node.copyWith(collapsed: !node.collapsed);
     _saveToStorage();
     notifyListeners();
@@ -431,8 +790,8 @@ class MindMapProvider extends ChangeNotifier {
       if (node == null) continue;
       nodeMap[id] = node.copyWith(
         position: Offset(
-          (node.position.dx + delta.dx).clamp(0.0, 2000.0 - node.width),
-          (node.position.dy + delta.dy).clamp(0.0, 2000.0 - node.height),
+          (node.position.dx + delta.dx).clamp(0.0, 20000.0 - node.width),
+          (node.position.dy + delta.dy).clamp(0.0, 20000.0 - node.height),
         ),
       );
     }
@@ -469,6 +828,8 @@ class MindMapProvider extends ChangeNotifier {
         color: node.color,
         width: node.width,
         height: node.height,
+        attachmentPath: node.attachmentPath,
+        attachmentName: node.attachmentName,
       );
       targetPage.nodes[newId] = newNode;
     }
@@ -485,6 +846,78 @@ class MindMapProvider extends ChangeNotifier {
       }
     }
 
+    _saveToStorage();
+    notifyListeners();
+  }
+
+  /// ノードに添付ファイルを設定
+  void updateNodeAttachment(String id, String path, String name) {
+    final node = currentPage.nodes[id];
+    if (node == null) return;
+    currentPage.nodes[id] = node.copyWith(
+      attachmentPath: path,
+      attachmentName: name,
+      contentType: NodeContentType.attachment,
+    );
+    _saveToStorage();
+    notifyListeners();
+  }
+
+  /// ノードの添付ファイルを削除
+  void removeNodeAttachment(String id) {
+    final node = currentPage.nodes[id];
+    if (node == null) return;
+    currentPage.nodes[id] = node.copyWith(
+      attachmentPath: '',
+      attachmentName: '',
+      contentType: (node.youtubeUrl ?? '').isNotEmpty
+          ? NodeContentType.youtube
+          : (node.linkUrl ?? '').isNotEmpty
+              ? NodeContentType.link
+              : (node.memoText ?? '').isNotEmpty
+                  ? NodeContentType.memo
+                  : NodeContentType.none,
+    );
+    _saveToStorage();
+    notifyListeners();
+  }
+
+  /// テキストメモ付きノードを新規生成
+  void addMemoNode(Offset position, String memoText) {
+    const nodeW = 180.0;
+    const nodeH = 42.0;
+    const gap = 24.0;
+    const canvasW = 20000.0;
+    const canvasH = 20000.0;
+    final nodeMap = currentPage.nodes;
+
+    Offset candidate = Offset(
+      position.dx.clamp(gap, canvasW - nodeW - gap),
+      position.dy.clamp(gap, canvasH - nodeH - gap),
+    );
+    for (int i = 0; i < 15; i++) {
+      bool overlap = false;
+      for (final n in nodeMap.values) {
+        if ((candidate - n.position).distance < nodeH + gap) {
+          overlap = true;
+          break;
+        }
+      }
+      if (!overlap) break;
+      candidate = Offset(candidate.dx,
+          (candidate.dy + nodeH + gap).clamp(gap, canvasH - nodeH - gap));
+    }
+    final newNode = MindMapNode(
+      id: _uuid.v4(),
+      title: 'メモ',
+      position: candidate,
+      memoText: memoText,
+      contentType: NodeContentType.memo,
+      color: const Color(0xFF43B97F),
+      width: nodeW,
+    );
+    nodeMap[newNode.id] = newNode;
+    _selectedNodeId = newNode.id;
     _saveToStorage();
     notifyListeners();
   }

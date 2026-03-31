@@ -20,7 +20,7 @@ class ConnectionPainter extends CustomPainter {
   /// 最も近い接続を返す。なければ null。
   NodeConnection? findConnection(Offset point) {
     NodeConnection? result;
-    double best = 14.0; // ヒット判定距離 (px)
+    double best = 14.0;
 
     for (final conn in connections) {
       final from = nodes[conn.fromId];
@@ -29,8 +29,10 @@ class ConnectionPainter extends CustomPainter {
 
       final p1 = from.anchorPoint(conn.fromAnchor);
       final p2 = to.anchorPoint(conn.toAnchor);
-      final cp1 = Offset((p1.dx + p2.dx) / 2, p1.dy);
-      final cp2 = Offset((p1.dx + p2.dx) / 2, p2.dy);
+      final dist0 = (p1 - p2).distance;
+      final strength = (dist0 * 0.4).clamp(30.0, 150.0);
+      final cp1 = p1 + _controlOffset(conn.fromAnchor, strength);
+      final cp2 = p2 + _controlOffset(conn.toAnchor, strength);
 
       final dist = _distToCubic(point, p1, cp1, cp2, p2);
       if (dist < best) {
@@ -39,6 +41,20 @@ class ConnectionPainter extends CustomPainter {
       }
     }
     return result;
+  }
+
+  /// アンカー方向に応じたコントロールポイントのオフセット
+  static Offset _controlOffset(AnchorDirection dir, double s) {
+    switch (dir) {
+      case AnchorDirection.north:     return Offset(0, -s);
+      case AnchorDirection.south:     return Offset(0, s);
+      case AnchorDirection.east:      return Offset(s, 0);
+      case AnchorDirection.west:      return Offset(-s, 0);
+      case AnchorDirection.northEast: return Offset(s * 0.7, -s * 0.7);
+      case AnchorDirection.northWest: return Offset(-s * 0.7, -s * 0.7);
+      case AnchorDirection.southEast: return Offset(s * 0.7, s * 0.7);
+      case AnchorDirection.southWest: return Offset(-s * 0.7, s * 0.7);
+    }
   }
 
   /// 三次ベジェ曲線上の最近傍距離を近似計算（20分割）
@@ -91,6 +107,11 @@ class ConnectionPainter extends CustomPainter {
       final p1 = from.anchorPoint(conn.fromAnchor);
       final p2 = to.anchorPoint(conn.toAnchor);
 
+      final dist = (p1 - p2).distance;
+      final strength = (dist * 0.4).clamp(30.0, 150.0);
+      final cp1 = p1 + _controlOffset(conn.fromAnchor, strength);
+      final cp2 = p2 + _controlOffset(conn.toAnchor, strength);
+
       final paint = Paint()
         ..color = isSelected
             ? Colors.redAccent.withValues(alpha: 0.95)
@@ -99,7 +120,6 @@ class ConnectionPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round;
 
-      // 選択時はグロー効果
       if (isSelected) {
         final glowPaint = Paint()
           ..color = Colors.redAccent.withValues(alpha: 0.25)
@@ -107,16 +127,12 @@ class ConnectionPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeCap = StrokeCap.round
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
-        final cp1 = Offset((p1.dx + p2.dx) / 2, p1.dy);
-        final cp2 = Offset((p1.dx + p2.dx) / 2, p2.dy);
         final glowPath = Path()
           ..moveTo(p1.dx, p1.dy)
           ..cubicTo(cp1.dx, cp1.dy, cp2.dx, cp2.dy, p2.dx, p2.dy);
         canvas.drawPath(glowPath, glowPaint);
       }
 
-      final cp1 = Offset((p1.dx + p2.dx) / 2, p1.dy);
-      final cp2 = Offset((p1.dx + p2.dx) / 2, p2.dy);
       final path = Path()
         ..moveTo(p1.dx, p1.dy)
         ..cubicTo(cp1.dx, cp1.dy, cp2.dx, cp2.dy, p2.dx, p2.dy);

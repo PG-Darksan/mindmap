@@ -32,6 +32,15 @@ dependencies:
   # URL launcher
   url_launcher: ^6.1.14
 
+  # File picker (jpg, png, pdf)
+  file_picker: ^8.0.0
+
+  # App document directory
+  path_provider: ^2.1.0
+
+  # Open files externally
+  open_filex: ^4.4.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
