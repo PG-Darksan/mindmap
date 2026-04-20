@@ -1,0 +1,9 @@
+build/
+.dart_tool/
+.android/
+.ios/
+# 環境変数ファイル（API キーが入っているので絶対にコミットしない）
+env.json
+env.*.json
+.env
+.env.*
